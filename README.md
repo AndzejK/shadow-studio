@@ -1,0 +1,190 @@
+# Transcript Generator
+
+A small app with a window that does three jobs. It works on **macOS** and **Windows**.
+
+| Tab | What it does | What you get |
+|---|---|---|
+| **Transcribe** | Video: writes subtitles. Audio: makes a video with a scrolling transcript. The current word is highlighted, so you can listen and repeat. | Video → `<name>.srt` and `<name>_color.srt`. Audio → `<name>_transcript.mp4` |
+| **Cut chapters** | Cuts the chapters you choose and joins them in your order, such as `4,14,7`. | `<name>_chapters_4_14_7.mp4` (or `.mp3`) |
+| **Merge files** | Joins several files (chunks) into one, in the order you set. | `<first file>_merged.mp4` (or `.mp3`) |
+
+Where the steps differ, you will see a **macOS** and a **Windows** version. The Windows commands are for **PowerShell**.
+
+---
+
+## Where Files Go
+
+| File | Where |
+|---|---|
+| `Transcript-generator.py` | Anywhere. You `cd` into this folder to run it. |
+| Your audio or video files | Anywhere. You pick them in the window. |
+| `chapters.txt` | **Next to your media file.** The **Cut chapters** tab loads it from there and saves it there for you. |
+| New files | **Next to your original file.** For a merge, next to the **first** file in the list. Existing files are never overwritten: a number is added instead, for example `talk_merged (2).mp3`. |
+
+---
+
+## What You Need First (one time only)
+
+### 1. Python 3
+
+- **macOS:** `brew install python-tk` (Python with window support)
+- **Windows:** `winget install --id Python.Python.3.12 -e`
+  If you use the python.org installer, tick **"Add python.exe to PATH"**. Window support (tkinter) is included. Close and reopen PowerShell, then check with `py --version`.
+
+### 2. ffmpeg (includes ffprobe)
+
+- **macOS:** `brew install ffmpeg`
+- **Windows:** `winget install --id Gyan.FFmpeg -e`, then close and reopen PowerShell.
+
+Check with `ffmpeg -version` and `ffprobe -version`.
+
+### 3. A special folder for Whisper (virtual environment)
+
+**macOS**
+```bash
+python3 -m venv ~/whisper-env
+source ~/whisper-env/bin/activate
+python -m pip install -U openai-whisper pillow
+deactivate
+```
+
+**Windows**
+```powershell
+py -m venv $HOME\whisper-env
+& $HOME\whisper-env\Scripts\Activate.ps1
+python -m pip install -U pip
+python -m pip install -U openai-whisper pillow
+deactivate
+```
+
+> **Windows:** if PowerShell says *"running scripts is disabled on this system"*, run this once and try again:
+> `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`
+
+---
+
+## How to Start
+
+1. Open **Terminal** (macOS) or **PowerShell** (Windows).
+2. Turn on the Whisper folder:
+   - macOS: `source ~/whisper-env/bin/activate`
+   - Windows: `& $HOME\whisper-env\Scripts\Activate.ps1`
+
+   You should see `(whisper-env)` at the start of the line.
+3. Go to the script folder, for example:
+   - macOS: `cd ~/Documents/Code/python/whisper`
+   - Windows: `cd $HOME\Documents\Code\python\whisper`
+4. Start it:
+   ```
+   python Transcript-generator.py
+   ```
+   A window opens. Keep the terminal open while you use it.
+
+The **log** at the bottom of the window shows each step with the time. When a job finishes, you see `All finished.` If something is wrong, a message box tells you what to fix. The window stays open, so you can fix it and try again.
+
+---
+
+## Tab 1: Transcribe
+
+1. Click **File...** for one file, or **Folder...** for every audio and video file in a folder.
+2. Choose the settings (optional):
+   - **Model:** `tiny` and `base` are fast, `small` is a good balance, and `medium` and `large` are more accurate but slower.
+   - **Language:** `en` for English.
+   - **Font size**, **Words per line**, **Scroll time**: how the transcript video looks. The space between lines is set to 1.5 × the font size.
+   - **Current word / Spoken words / Not spoken yet:** click to pick a color. The current-word color is also used in `_color.srt`.
+3. Click **Start transcribing**.
+
+The first run downloads the Whisper model, which can take a few minutes.
+
+---
+
+## Tab 2: Cut chapters
+
+1. Click **Browse...** and pick **one** media file.
+   If a `chapters.txt` is next to it, it is loaded into the box. If not, a sample is shown.
+2. Edit the chapter list in the box. Use one line per chapter, `number, start, end`:
+   ```
+   # number, start, end
+   4,  00:24:30, 00:34:54
+   7,  00:54:34, 01:01:19.500
+   14, 01:50:52, 01:57:52
+   ```
+   - Times can be `hh:mm:ss`, `mm:ss`, or seconds such as `750`.
+   - **Milliseconds:** put a **dot** before them: `01:01:20.250`. Do not use a colon (`01:01:20:000`) or a comma (`01:01:20,000`).
+   - Lines starting with `#` are ignored.
+3. In **Chapters to keep, in order**, type something like `4,14,7`.
+4. Click **Save chapters and cut**. The list is saved as `chapters.txt` next to your media file, and the cut starts.
+
+Mistakes in the list, such as a bad time, a missing comma, or an end time before the start, are shown with the line number **before** anything is cut.
+
+---
+
+## Tab 3: Merge files
+
+Use this to join chunks into one file, for example parts you cut earlier or a recording split into pieces.
+
+1. Click **Add files...** and select the files. You can add more in several steps.
+2. Set the order. Files are joined **from top to bottom**.
+   - Select a file and click **Up** / **Down**. You can select several with Ctrl or Shift.
+   - **Sort by name** puts `part 2` before `part 10`.
+   - **Remove** / **Clear** take files off the list. Your files are not deleted.
+3. Click **Merge**.
+
+How it joins:
+- **Same format** (for example, chunks from the same recording or camera): fast join with no quality loss. It usually takes only seconds.
+- **Different formats** (different size, frame rate or codec): everything is converted to match the **first** file's picture size, then joined. This is slower. Pictures with a different shape get black bars instead of being stretched.
+
+Rules:
+- Merge **only audio** or **only video**. Do not mix them.
+- For a converted video merge, every video needs sound.
+
+---
+
+## Terminal Version (no window)
+
+The old terminal version is still there:
+
+```
+python Transcript-generator.py --cli
+python Transcript-generator.py --cli "C:\path\to\file.mp4"
+```
+
+After you give a file or folder, it asks what to do:
+- Press **Enter** to transcribe.
+- Type chapters, such as `4,14,7`, to cut. `chapters.txt` must be next to the media file.
+- Type **m** to merge all the files in the folder, sorted by name.
+
+---
+
+## Changing Default Settings
+
+The window starts with the values at the top of `Transcript-generator.py`. Change them there to set new defaults, for example:
+
+```python
+MODEL = "small"
+FONT_SIZE = 48
+LINE_HEIGHT = 72                   # about 1.5 x FONT_SIZE
+WORDS_PER_LINE = 7
+SCROLL_TIME = 0.4
+SPOKEN_COLOR = (215, 225, 240)     # (red, green, blue), 0-255
+CURRENT_COLOR = (51, 170, 255)     # sky blue
+UNSPOKEN_COLOR = (70, 80, 100)
+FONT_PATH = r"C:\Windows\Fonts\segoeui.ttf"   # optional: another font
+```
+
+---
+
+## Troubleshooting
+
+| Message | What to do |
+|---|---|
+| `No module named whisper` / `No module named 'PIL'` | Turn on the Whisper folder (step 2), then `python -m pip install -U openai-whisper pillow`. |
+| `No module named 'tkinter'` / `_tkinter` | macOS: `brew install python-tk`. Windows: reinstall Python from python.org with **tcl/tk** ticked. Or use `--cli`. |
+| `ffmpeg not found` | macOS: `brew install ffmpeg`. Windows: `winget install --id Gyan.FFmpeg -e`, then reopen PowerShell. |
+| `running scripts is disabled` (Windows) | `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once. |
+| `Bad time ... Use a dot before milliseconds` | Write `01:01:20.250`, not `01:01:20:250`. |
+| `Line N needs exactly 3 parts` | That chapter line needs `number, start, end`, with two commas. |
+| `These chapters are not in the list` | A number you typed is not in the chapter list. |
+| `Do not mix audio and video files` | Merge only audio files or only video files. |
+| `... has no sound` | A video without sound cannot be merged with converting. Remove it from the list. |
+| `Font not found` | Change `FONT_PATH` at the top of the script. |
+| The window does not open | Read the terminal. The error is shown there. |

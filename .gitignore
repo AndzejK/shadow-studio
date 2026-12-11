@@ -1,0 +1,27 @@
+# Ignore video files
+*.mov
+*.mp4
+*.avi
+*.mkv
+*.wmv
+*.flv
+*.webm
+*.m4v
+.DS_Store
+__pycache__/
+.python-version
+.venv/
+venv/
+env/
+ENV/
+build/
+dist/
+books/
+audio-book/ 
+*.spec
+*.log
+.vscode/
+.idea/
+
+# From remote repo
+src/configuration.py
