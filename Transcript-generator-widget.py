@@ -1,10 +1,10 @@
 """
-Transcript Generator
+Transcript Generator (shadow-studio)
 
 Run without options to open the window (GUI):
     python Transcript-generator.py
 
-Run the old terminal version:
+Run the terminal version:
     python Transcript-generator.py --cli
     python Transcript-generator.py --cli "C:\\path\\to\\file.mp4"
 """
@@ -33,10 +33,16 @@ if hasattr(sys.stdout, "reconfigure"):
 MODEL = "small"                # tiny, base, small, medium, large (bigger = slower, more accurate)
 LANGUAGE = "en"
 HIGHLIGHT_COLOR = "#33AAFF"    # current word in the .srt files (sky blue)
+WORDS_PER_SUBTITLE = 6         # words on each subtitle line in the .srt files
 
 VIDEO_EXTENSIONS = {".mp4", ".mkv", ".mov", ".avi", ".webm"}
 AUDIO_EXTENSIONS = {".mp3", ".wav", ".m4a", ".flac", ".ogg", ".aac"}
 MEDIA_EXTENSIONS = VIDEO_EXTENSIONS | AUDIO_EXTENSIONS
+
+# What the Transcribe job makes:
+#   "text"  -> only transcript files (.txt and word-highlighted .srt), for audio and video. No video.
+#   "video" -> audio: scrolling transcript video (.mp4); video: colored .srt subtitles
+OUTPUT_MODE = "video"
 
 
 def default_font():
@@ -194,6 +200,70 @@ def get_model():
     return _models[MODEL]
 
 
+def srt_time(seconds):
+    """150.5 -> '00:02:30,500' (the time format used in .srt files)."""
+    ms = int(round(max(0.0, seconds) * 1000))
+    h, ms = divmod(ms, 3_600_000)
+    m, ms = divmod(ms, 60_000)
+    s, ms = divmod(ms, 1000)
+    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+
+
+def highlighted_srt(segments):
+    """Build a word-highlighted .srt, in the same style as Whisper's --highlight_words.
+
+    Each subtitle line holds up to WORDS_PER_SUBTITLE words. For every word, one cue
+    shows the whole line with that word inside <u>...</u>. Pauses between words get
+    a cue without highlighting, so the line stays on screen.
+    """
+    blocks = []
+
+    def add(start, end, text):
+        if end > start:
+            blocks.append((start, end, text))
+
+    for seg in segments:
+        words = [w for w in seg.get("words", []) if w["word"].strip()]
+        for k in range(0, len(words), WORDS_PER_SUBTITLE):
+            line = words[k:k + WORDS_PER_SUBTITLE]
+            texts = [w["word"].strip() for w in line]
+            plain = " ".join(texts)
+            last = line[0]["start"]
+            for i, w in enumerate(line):
+                if w["start"] > last:
+                    add(last, w["start"], plain)
+                marked = " ".join(f"<u>{t}</u>" if j == i else t for j, t in enumerate(texts))
+                add(w["start"], w["end"], marked)
+                last = max(last, w["end"])
+
+    return "\n".join(f"{n}\n{srt_time(s)} --> {srt_time(e)}\n{t}\n"
+                     for n, (s, e, t) in enumerate(blocks, 1))
+
+
+def make_text_transcript(media):
+    """Any audio or video file: write <name>.txt and a word-highlighted <name>.srt. No video."""
+    log(f"Making transcript (text only) for: {media.name}")
+    model = get_model()
+    log("Transcribing. This is the slowest step. Each sentence appears as it is done.")
+    result = model.transcribe(str(media), language=LANGUAGE,
+                              word_timestamps=True, fp16=False, verbose=True)
+
+    segments = [s for s in result["segments"] if s["text"].strip()]
+    if not segments:
+        raise UserError(f"No words found in {media.name}.")
+
+    # Plain text: one sentence (Whisper segment) per line, easy to read and edit
+    txt_file = free_name(media.parent / (media.stem + ".txt"))
+    txt_file.write_text("\n".join(s["text"].strip() for s in segments) + "\n", encoding="utf-8")
+
+    # Subtitles with word-by-word <u>highlight</u> (for following along in a reader app)
+    srt_file = free_name(media.parent / (media.stem + ".srt"))
+    srt_file.write_text(highlighted_srt(segments), encoding="utf-8")
+
+    log(f"Done: {txt_file}")
+    log(f"Done: {srt_file}")
+
+
 def make_subtitles(media):
     """Video files: create two .srt files (normal and colored)."""
     output_dir = media.parent
@@ -208,7 +278,7 @@ def make_subtitles(media):
         "--word_timestamps", "True",
         "--highlight_words", "True",
         "--output_format", "srt",
-        "--max_words_per_line", "6",
+        "--max_words_per_line", str(WORDS_PER_SUBTITLE),
         "--output_dir", str(output_dir),
     ], env=UTF8_ENV)
 
@@ -371,9 +441,13 @@ def make_transcript_video(audio_path):
     log(f"Done: {out_video}")
 
 
-def transcribe_all(files):
+def transcribe_all(files, mode=None):
+    """mode "text": only .txt + .srt.  mode "video": transcript video / colored subtitles."""
+    mode = mode or OUTPUT_MODE
     for media in files:
-        if media.suffix.lower() in AUDIO_EXTENSIONS:
+        if mode == "text":
+            make_text_transcript(media)
+        elif media.suffix.lower() in AUDIO_EXTENSIONS:
             make_transcript_video(media)
         else:
             make_subtitles(media)
@@ -573,16 +647,18 @@ def run_cli(args):
     raw = " ".join(args) if args else input("Drag a video/audio file or folder here, then press Enter: ")
     files = find_media(clean_path(raw))
     log(f"Found {len(files)} file(s) to process")
-    choice = input("Type 'm' to merge these files, chapters to keep (e.g. 4,14,7), "
-                   "or press Enter to transcribe: ").strip()
+    choice = input("Press Enter to transcribe with video, 't' for transcript text only, "
+                   "'m' to merge, or chapters to keep (e.g. 4,14,7): ").strip()
     if choice.lower() == "m":
         merge_files(files)
+    elif choice.lower() == "t":
+        transcribe_all(files, "text")
     elif choice:
         wanted = parse_order(choice)
         for media in files:
             cut_chapters(media, wanted)
     else:
-        transcribe_all(files)
+        transcribe_all(files, "video")
     log("All files finished.")
 
 
@@ -608,8 +684,8 @@ def run_gui():
 
     root = tk.Tk()
     root.title("Transcript Generator")
-    root.geometry("860x680")
-    root.minsize(700, 560)
+    root.geometry("860x700")
+    root.minsize(700, 580)
 
     messages = queue.Queue()
     sys.stdout = sys.stderr = QueueWriter(messages)
@@ -680,31 +756,47 @@ def run_gui():
     ttk.Button(tab_t, text="Folder...", command=lambda: t_path.set(
         filedialog.askdirectory() or t_path.get())).grid(row=0, column=5, padx=(4, 0))
 
+    mode_var = tk.StringVar(value=OUTPUT_MODE)
     model_var = tk.StringVar(value=MODEL)
     lang_var = tk.StringVar(value=LANGUAGE)
     size_var = tk.IntVar(value=FONT_SIZE)
     wpl_var = tk.IntVar(value=WORDS_PER_LINE)
     scroll_var = tk.DoubleVar(value=SCROLL_TIME)
 
-    ttk.Label(tab_t, text="Model:").grid(row=1, column=0, sticky="w", pady=(10, 0))
+    mode_row = ttk.Frame(tab_t)
+    mode_row.grid(row=1, column=0, columnspan=6, sticky="w", pady=(10, 0))
+    ttk.Label(mode_row, text="Make:").pack(side="left", padx=(0, 8))
+    ttk.Radiobutton(mode_row, text="Transcript only (.txt + .srt)", value="text",
+                    variable=mode_var).pack(side="left", padx=(0, 16))
+    ttk.Radiobutton(mode_row, text="Transcript video / colored subtitles", value="video",
+                    variable=mode_var).pack(side="left")
+
+    ttk.Label(tab_t, text="Model:").grid(row=2, column=0, sticky="w", pady=(10, 0))
     ttk.Combobox(tab_t, textvariable=model_var, width=10, state="readonly",
                  values=["tiny", "base", "small", "medium", "large"]).grid(
-        row=1, column=1, sticky="w", padx=4, pady=(10, 0))
-    ttk.Label(tab_t, text="Language:").grid(row=1, column=2, sticky="e", pady=(10, 0))
-    ttk.Entry(tab_t, textvariable=lang_var, width=6).grid(row=1, column=3, sticky="w", padx=4, pady=(10, 0))
+        row=2, column=1, sticky="w", padx=4, pady=(10, 0))
+    ttk.Label(tab_t, text="Language:").grid(row=2, column=2, sticky="e", pady=(10, 0))
+    ttk.Entry(tab_t, textvariable=lang_var, width=6).grid(row=2, column=3, sticky="w", padx=4, pady=(10, 0))
 
-    ttk.Label(tab_t, text="Font size:").grid(row=2, column=0, sticky="w", pady=4)
-    ttk.Spinbox(tab_t, from_=24, to=96, textvariable=size_var, width=6).grid(row=2, column=1, sticky="w", padx=4)
-    ttk.Label(tab_t, text="Words per line:").grid(row=2, column=2, sticky="e")
-    ttk.Spinbox(tab_t, from_=3, to=15, textvariable=wpl_var, width=6).grid(row=2, column=3, sticky="w", padx=4)
-    ttk.Label(tab_t, text="Scroll time (s):").grid(row=3, column=0, sticky="w")
-    ttk.Spinbox(tab_t, from_=0.1, to=2.0, increment=0.1, textvariable=scroll_var, width=6).grid(
-        row=3, column=1, sticky="w", padx=4)
+    # Look settings: only used for the transcript video
+    style_widgets = []
+    ttk.Label(tab_t, text="Font size:").grid(row=3, column=0, sticky="w", pady=4)
+    w = ttk.Spinbox(tab_t, from_=24, to=96, textvariable=size_var, width=6)
+    w.grid(row=3, column=1, sticky="w", padx=4)
+    style_widgets.append(w)
+    ttk.Label(tab_t, text="Words per line:").grid(row=3, column=2, sticky="e")
+    w = ttk.Spinbox(tab_t, from_=3, to=15, textvariable=wpl_var, width=6)
+    w.grid(row=3, column=3, sticky="w", padx=4)
+    style_widgets.append(w)
+    ttk.Label(tab_t, text="Scroll time (s):").grid(row=4, column=0, sticky="w")
+    w = ttk.Spinbox(tab_t, from_=0.1, to=2.0, increment=0.1, textvariable=scroll_var, width=6)
+    w.grid(row=4, column=1, sticky="w", padx=4)
+    style_widgets.append(w)
 
     colors = {"Current word": list(CURRENT_COLOR), "Spoken words": list(SPOKEN_COLOR),
               "Not spoken yet": list(UNSPOKEN_COLOR)}
     color_row = ttk.Frame(tab_t)
-    color_row.grid(row=4, column=0, columnspan=6, sticky="w", pady=(10, 0))
+    color_row.grid(row=5, column=0, columnspan=6, sticky="w", pady=(10, 0))
 
     def make_color_button(label):
         swatch = tk.Label(color_row, width=3, bg=hex_color(colors[label]), relief="solid", bd=1)
@@ -714,15 +806,30 @@ def run_gui():
             if rgb:
                 colors[label] = [int(c) for c in rgb]
                 swatch.config(bg=hex_color(colors[label]))
-        ttk.Button(color_row, text=label, command=pick).pack(side="left", padx=(0, 4))
+        btn = ttk.Button(color_row, text=label, command=pick)
+        btn.pack(side="left", padx=(0, 4))
         swatch.pack(side="left", padx=(0, 16))
+        style_widgets.append(btn)
 
     for label in colors:
         make_color_button(label)
 
-    ttk.Label(tab_t, foreground="gray",
-              text="Video → colored .srt subtitles.  Audio → scrolling transcript video (.mp4)."
-              ).grid(row=5, column=0, columnspan=6, sticky="w", pady=(10, 0))
+    hint = tk.StringVar()
+    ttk.Label(tab_t, textvariable=hint, foreground="gray").grid(
+        row=6, column=0, columnspan=6, sticky="w", pady=(10, 0))
+
+    def on_mode_change(*_):
+        text_only = mode_var.get() == "text"
+        for widget in style_widgets:
+            widget.state(["disabled"] if text_only else ["!disabled"])
+        if text_only:
+            hint.set("Audio or video → <name>.txt (plain text) and <name>.srt (word-by-word <u>highlight</u>). "
+                     "No video is made, so it is much faster.")
+        else:
+            hint.set("Video → colored .srt subtitles.  Audio → scrolling transcript video (.mp4).")
+
+    mode_var.trace_add("write", on_mode_change)
+    on_mode_change()
 
     def on_transcribe():
         global MODEL, LANGUAGE, FONT_SIZE, LINE_HEIGHT, WORDS_PER_LINE, SCROLL_TIME
@@ -745,10 +852,10 @@ def run_gui():
         SPOKEN_COLOR = tuple(colors["Spoken words"])
         UNSPOKEN_COLOR = tuple(colors["Not spoken yet"])
         HIGHLIGHT_COLOR = hex_color(CURRENT_COLOR)
-        start_job(transcribe_all, files)
+        start_job(transcribe_all, files, mode_var.get())
 
     b = ttk.Button(tab_t, text="Start transcribing", command=on_transcribe)
-    b.grid(row=6, column=0, columnspan=6, sticky="w", pady=(12, 0))
+    b.grid(row=7, column=0, columnspan=6, sticky="w", pady=(12, 0))
     action_buttons.append(b)
     tab_t.columnconfigure(1, weight=1)
 
