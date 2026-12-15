@@ -1,8 +1,8 @@
 # shadow-studio
 
-Turn audio and video into listen-and-repeat practice: transcripts with word-by-word highlighting, chapter cutting, and file merging.
+Turn audio and video into listen-and-repeat practice: transcripts with word-by-word highlighting, chapter cutting, file merging, and splitting audiobooks into chapters.
 
-The app (`Transcript-generator.py`) opens a window with three tabs. It works on **macOS** and **Windows**.
+The app (`Transcript-generator.py`) opens a window with four tabs. It works on **macOS** and **Windows**.
 
 | Tab | What it does | What you get |
 |---|---|---|
@@ -10,6 +10,7 @@ The app (`Transcript-generator.py`) opens a window with three tabs. It works on 
 | **Transcribe**, *Transcript video* | Audio: makes a video with a scrolling transcript, with the current word highlighted for listening and repeating. Video: writes colored subtitles. | Audio → `<name>_transcript.mp4`. Video → `<name>.srt` and `<name>_color.srt` |
 | **Cut chapters** | Cuts the chapters you choose and joins them in your order, such as `4,14,7`. | `<name>_chapters_4_14_7.mp4` (or `.mp3`) |
 | **Merge files** | Joins several files (chunks) into one, in the order you set. | `<first file>_merged.mp4` (or `.mp3`) |
+| **Split audiobook** | Splits an audiobook (`.m4b`) into chapters, using the chapter list stored in the file, then transcribes each chapter. | A `<name>_chapters` folder with an `.mp3`, `.srt` and `.txt` for each chapter |
 
 Where the steps differ, you will see a **macOS** and a **Windows** version. The Windows commands are for **PowerShell**.
 
@@ -22,7 +23,8 @@ Where the steps differ, you will see a **macOS** and a **Windows** version. The 
 | `Transcript-generator.py` | Anywhere. You `cd` into this folder to run it. |
 | Your audio or video files | Anywhere. You pick them in the window. |
 | `chapters.txt` | **Next to your media file.** The **Cut chapters** tab loads it from there and saves it there for you. |
-| New files | **Next to your original file.** For a merge, next to the **first** file in the list. Existing files are never overwritten: a number is added instead, for example `talk_merged (2).mp3`. |
+| Split audiobook files | **In a new subfolder next to your audiobook**, named after it and ending with `_chapters`. For example, `My Book.m4b` → `My Book_chapters\`. See Tab 4. |
+| New files (other tabs) | **Next to your original file.** For a merge, next to the **first** file in the list. Existing files are never overwritten: a number is added instead, for example `talk_merged (2).mp3`. |
 
 ---
 
@@ -153,6 +155,58 @@ Rules:
 
 ---
 
+## Tab 4: Split audiobook
+
+Use this for audiobooks (`.m4b`), so you can read along with each chapter in your own player, karaoke style.
+
+An `.m4b` file usually has a **chapter list** inside (chapter titles with start and end times). This tab uses that list to split the book, so the chapters match the book exactly. Nothing is guessed from silence or from the transcript. `.m4a` and `.mp3` files with a chapter list work too.
+
+1. Click **Browse...** and pick the audiobook.
+   The table shows the chapters found in the file: number, title, start and length.
+2. Select the chapters to make. You can select several with Ctrl or Shift. **If nothing is selected, all chapters are made.**
+3. Choose the settings (optional):
+   - **Transcribe each chapter (.srt + .txt):** untick it to get only the `.mp3` files.
+   - **Model** and **Language:** the same as in Tab 1.
+   - **Redo finished chapters:** when unticked, chapters that are already done are skipped.
+4. Click **Split into chapters**. Click **Open folder** to see the results.
+
+### Where the files are saved
+
+The files are saved **in the same folder as your audiobook**, in a **new subfolder** with the audiobook's name plus `_chapters`. Each chapter gets **3 files** with the same name:
+
+```
+Audiobooks\
+├── My Book.m4b                      <- your audiobook (not changed)
+├── chapters.txt                     <- the chapter list, saved for Tab 2
+└── My Book_chapters\                <- new subfolder
+    ├── 01_Opening_Credits.mp3
+    ├── 01_Opening_Credits.srt
+    ├── 01_Opening_Credits.txt
+    ├── 02_Chapter_1_The_Road.mp3
+    ├── 02_Chapter_1_The_Road.srt
+    ├── 02_Chapter_1_The_Road.txt
+    └── ...
+```
+
+| File | What it is |
+|---|---|
+| `.mp3` | The chapter audio: mono, 64 kbps (clear for speech, small files). The chapter title, book name and track number (for example `2/24`) are saved in the file's tags. |
+| `.srt` | Subtitles with the current word underlined (`<u>word</u>`), for reading along. Times start at `0:00`, so they match the chapter `.mp3`. |
+| `.txt` | Plain text, one sentence per line. |
+
+File names start with the chapter number (`01_`, `02_` ...), so they stay in the right order. Characters that are not allowed in file names, such as `:` or `?`, are removed.
+
+### Good to know
+
+- **Stop and continue:** finished `.mp3` and `.srt` files are skipped. If you close the app or a chapter fails, run it again and it continues where it stopped.
+- **chapters.txt:** the chapter list from the file is also saved as `chapters.txt` next to the audiobook, so you can use it in **Tab 2: Cut chapters**. An existing `chapters.txt` is never overwritten.
+- **No chapter list in the file?** The tab uses the `chapters.txt` next to the audiobook instead (see Tab 2 for the format). If there is neither, a message tells you to create one.
+- **One audiobook per folder** is best, because `chapters.txt` belongs to one book.
+- **Whisper takes time:** each chapter is transcribed separately. Try one chapter first and check its `.srt` in your player before you run the whole book.
+- **DRM:** protected files, such as Audible downloads, cannot be read.
+
+---
+
 ## Terminal Version (no window)
 
 The terminal version is still there:
@@ -167,6 +221,7 @@ After you give a file or folder, it asks what to do:
 - Type **t** for transcript only (`.txt` + `.srt`).
 - Type chapters, such as `4,14,7`, to cut. `chapters.txt` must be next to the media file.
 - Type **m** to merge all the files in the folder, sorted by name.
+- Type **s** to split an audiobook into chapters (all chapters, `.mp3` + `.srt` + `.txt`). The files go to the `<name>_chapters` subfolder.
 
 ---
 
@@ -185,6 +240,10 @@ SPOKEN_COLOR = (215, 225, 240)     # (red, green, blue), 0-255
 CURRENT_COLOR = (51, 170, 255)     # sky blue
 UNSPOKEN_COLOR = (70, 80, 100)
 FONT_PATH = r"C:\Windows\Fonts\segoeui.ttf"   # optional: another font
+
+# Split audiobook tab
+SPLIT_BITRATE = "64k"              # .mp3 quality for each chapter
+SPLIT_FOLDER_SUFFIX = "_chapters"  # My Book.m4b -> My Book_chapters
 ```
 
 ---
@@ -204,4 +263,9 @@ FONT_PATH = r"C:\Windows\Fonts\segoeui.ttf"   # optional: another font
 | `Do not mix audio and video files` | Merge only audio files or only video files. |
 | `... has no sound` | A video without sound cannot be merged with converting. Remove it from the list. |
 | `Font not found` | Change `FONT_PATH` at the top of the script. |
+| `... has no chapter list inside` | The audiobook has no chapters stored in it. Create `chapters.txt` next to it (see Tab 2), then try again. |
+| `... chapters.txt in this folder belongs to ...` | The `chapters.txt` was made for another book. Put each audiobook in its own folder. |
+| `Cannot read ... without DRM?` | The file is protected or damaged. Protected audiobooks cannot be split. |
+| `Cannot replace ... Close it in your player` | The chapter `.mp3` is open in a player. Close it and try again. |
+| `... chapter(s) failed` | Run the split again. Finished chapters are skipped and the failed ones are retried. |
 | The window does not open | Read the terminal. The error is shown there. |

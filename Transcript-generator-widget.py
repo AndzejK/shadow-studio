@@ -7,6 +7,8 @@ Run without options to open the window (GUI):
 Run the terminal version:
     python Transcript-generator.py --cli
     python Transcript-generator.py --cli "C:\\path\\to\\file.mp4"
+
+Tabs: Transcribe, Cut chapters, Merge files, Split audiobook (.m4b chapters -> .mp3 + .srt)
 """
 import bisect
 import json
@@ -36,7 +38,7 @@ HIGHLIGHT_COLOR = "#33AAFF"    # current word in the .srt files (sky blue)
 WORDS_PER_SUBTITLE = 6         # words on each subtitle line in the .srt files
 
 VIDEO_EXTENSIONS = {".mp4", ".mkv", ".mov", ".avi", ".webm"}
-AUDIO_EXTENSIONS = {".mp3", ".wav", ".m4a", ".flac", ".ogg", ".aac"}
+AUDIO_EXTENSIONS = {".mp3", ".wav", ".m4a", ".m4b", ".flac", ".ogg", ".aac"}
 MEDIA_EXTENSIONS = VIDEO_EXTENSIONS | AUDIO_EXTENSIONS
 
 # What the Transcribe job makes:
@@ -71,6 +73,10 @@ UNSPOKEN_COLOR = (70, 80, 100)     # words not spoken yet: dim blue-gray
 
 # ---- Chapter cutting ----
 CHAPTER_FILE_NAME = "chapters.txt"
+
+# ---- Split audiobook (.m4b / .m4a / .mp3 with chapters) ----
+SPLIT_BITRATE = "64k"          # mono speech: clear and small
+SPLIT_FOLDER_SUFFIX = "_chapters"   # book.m4b -> book_chapters\
 
 # Force UTF-8 for the Whisper command, so it does not crash on special characters in Windows
 UTF8_ENV = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
@@ -640,6 +646,161 @@ def merge_files(files, out_file=None):
 
 
 # =====================================================================
+# Split audiobook: chapters from the file's own metadata -> .mp3 + .srt
+# =====================================================================
+
+def safe_name(text, limit=50):
+    """A file name that is valid on Windows and macOS."""
+    text = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", text or "").strip()
+    text = re.sub(r"\s+", "_", text)[:limit].rstrip(". _")   # Windows: no trailing dot/space
+    return text or "chapter"
+
+
+def fmt_time(seconds):
+    """3725.5 -> '1:02:05'."""
+    seconds = int(round(seconds))
+    h, rest = divmod(seconds, 3600)
+    m, s = divmod(rest, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+
+
+def read_chapters(media):
+    """Chapter list from the file itself (ffprobe), or from chapters.txt next to it.
+    Returns (chapters, source). Each chapter: {"n", "title", "start", "end"}."""
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_chapters", "-show_entries", "format=duration",
+         "-of", "json", str(media)],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        creationflags=NO_WINDOW)
+    if out.returncode != 0:
+        raise UserError(f"Cannot read {media.name}. Is it a real audio file without DRM?")
+    data = json.loads(out.stdout or "{}")
+    total = float(data.get("format", {}).get("duration") or 0)
+
+    chapters = []
+    for i, c in enumerate(data.get("chapters", []), 1):
+        start, end = float(c["start_time"]), float(c["end_time"])
+        if end - start < 0.5:                  # empty marker
+            continue
+        title = (c.get("tags", {}) or {}).get("title", "").strip() or f"Chapter {i}"
+        chapters.append({"n": len(chapters) + 1, "title": title, "start": start, "end": end})
+    if chapters:
+        if total and chapters[-1]["end"] > total:
+            chapters[-1]["end"] = total
+        return chapters, "file"
+
+    txt = media.parent / CHAPTER_FILE_NAME
+    if txt.exists():
+        first = txt.read_text(encoding="utf-8-sig").partition("\n")[0]
+        made_for = re.search(r"\(read from (.+)\)", first)
+        if made_for and made_for.group(1) != media.name:
+            raise UserError(f"{media.name} has no chapter list inside, and the "
+                            f"{CHAPTER_FILE_NAME} in this folder belongs to "
+                            f"{made_for.group(1)}. Put the book in its own folder.")
+        parsed = parse_chapters(txt.read_text(encoding="utf-8-sig"))
+        return [{"n": n, "title": f"Chapter {n}", "start": a, "end": b}
+                for n, (a, b) in sorted(parsed.items())], "chapters.txt"
+    raise UserError(f"{media.name} has no chapter list inside. Create {CHAPTER_FILE_NAME} "
+                    "next to it (number, start, end) and try again.")
+
+
+def save_chapter_list(media, chapters):
+    """Write the file's chapters as chapters.txt, so the Cut chapters tab can use them.
+    An existing chapters.txt is never overwritten."""
+    path = media.parent / CHAPTER_FILE_NAME
+    if path.exists():
+        return None
+    lines = ["# number, start, end   (read from " + media.name + ")"]
+    for c in chapters:
+        lines.append(f"{c['n']}, {c['start']:.3f}, {c['end']:.3f}   # {c['title']}")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+def chapter_file_stem(c):
+    return f"{c['n']:02d}_{safe_name(c['title'])}"
+
+
+def split_folder(media):
+    return media.with_name(media.stem + SPLIT_FOLDER_SUFFIX)
+
+
+def write_transcript(audio, txt_file, srt_file):
+    """Whisper one chapter -> .txt (one sentence per line) + word-highlighted .srt."""
+    model = get_model()
+    result = model.transcribe(str(audio), language=LANGUAGE,
+                              word_timestamps=True, fp16=False, verbose=False)
+    segments = [s for s in result["segments"] if s["text"].strip()]
+    if not segments:
+        log(f"    No words found in {audio.name}. Skipping the .srt.")
+        return
+    txt_file.write_text("\n".join(s["text"].strip() for s in segments) + "\n",
+                        encoding="utf-8")
+    srt_file.write_text(highlighted_srt(segments), encoding="utf-8")
+
+
+def split_audiobook(media, chapters, transcribe=True, overwrite=False, total=None):
+    """Cut every chosen chapter to its own .mp3 and (optionally) Whisper it to .srt + .txt.
+    Finished chapters are skipped, so a stopped job can be continued."""
+    total = total or max(c["n"] for c in chapters)
+    out_dir = split_folder(media)
+    out_dir.mkdir(exist_ok=True)
+    log(f"Splitting {media.name} into {len(chapters)} chapter(s)")
+    log(f"Output folder: {out_dir}")
+    failed = []
+    for k, c in enumerate(chapters, 1):
+        stem = chapter_file_stem(c)
+        mp3, srt, txt = (out_dir / f"{stem}{ext}" for ext in (".mp3", ".srt", ".txt"))
+        log(f"[{k}/{len(chapters)}] {stem}  ({fmt_time(c['end'] - c['start'])})")
+        try:
+            if mp3.exists() and not overwrite:
+                log("    Audio already done")
+            else:
+                part = out_dir / f"{stem}.part.mp3"
+                run_cmd(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                         "-ss", f"{c['start']:.3f}", "-i", str(media),
+                         "-t", f"{c['end'] - c['start']:.3f}",
+                         "-map", "0:a:0", "-vn", "-map_metadata", "-1", "-map_chapters", "-1",
+                         "-ac", "1", "-c:a", "libmp3lame", "-b:a", SPLIT_BITRATE,
+                         "-metadata", f"title={c['title']}",
+                         "-metadata", f"album={media.stem}",
+                         "-metadata", f"track={c['n']}/{total}",
+                         str(part)])
+                try:
+                    os.replace(part, mp3)
+                except PermissionError:
+                    raise UserError(f"Cannot replace {mp3.name}. Close it in your player "
+                                    "and try again.")
+            if transcribe:
+                if srt.exists() and not overwrite:
+                    log("    Transcript already done")
+                else:
+                    log("    Transcribing with Whisper")
+                    write_transcript(mp3, txt, srt)
+            log("    Done")
+        except UserError:
+            raise
+        except Exception as e:      # one bad chapter does not stop the rest
+            log(f"    FAILED: {type(e).__name__}: {e}")
+            failed.append(stem)
+    if failed:
+        raise UserError(f"{len(failed)} chapter(s) failed: {', '.join(failed)}. "
+                        "Run again to retry them; finished chapters are skipped.")
+    log(f"Done: {out_dir}")
+    return out_dir
+
+
+def open_in_system(path):
+    """Open a folder with Explorer / Finder."""
+    if os.name == "nt":
+        os.startfile(str(path))
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", str(path)])
+    else:
+        subprocess.Popen(["xdg-open", str(path)])
+
+
+# =====================================================================
 # Terminal version (--cli)
 # =====================================================================
 def run_cli(args):
@@ -648,8 +809,18 @@ def run_cli(args):
     files = find_media(clean_path(raw))
     log(f"Found {len(files)} file(s) to process")
     choice = input("Press Enter to transcribe with video, 't' for transcript text only, "
+                   "'s' to split an audiobook into chapters (.mp3 + .srt), "
                    "'m' to merge, or chapters to keep (e.g. 4,14,7): ").strip()
-    if choice.lower() == "m":
+    if choice.lower() == "s":
+        for media in files:
+            chapters, source = read_chapters(media)
+            log(f"{media.name}: {len(chapters)} chapters (from {source})")
+            if source == "file":
+                saved = save_chapter_list(media, chapters)
+                if saved:
+                    log(f"Saved the chapter list to {saved}")
+            split_audiobook(media, chapters)
+    elif choice.lower() == "m":
         merge_files(files)
     elif choice.lower() == "t":
         transcribe_all(files, "text")
@@ -987,6 +1158,120 @@ def run_gui():
     action_buttons.append(b)
     tab_m.columnconfigure(0, weight=1)
     tab_m.rowconfigure(1, weight=1)
+
+    # ---------- Tab 4: Split audiobook ----------
+    tab_s = ttk.Frame(notebook, padding=10)
+    notebook.add(tab_s, text="Split audiobook")
+
+    s_path = tk.StringVar()
+    s_model_var = tk.StringVar(value=MODEL)
+    s_lang_var = tk.StringVar(value=LANGUAGE)
+    s_transcribe_var = tk.BooleanVar(value=True)
+    s_redo_var = tk.BooleanVar(value=False)
+    s_state = {"media": None, "chapters": []}
+    s_info = tk.StringVar(value="Pick an audiobook (.m4b, .m4a, .mp3). Its chapter list is read "
+                               "from the file.")
+
+    def s_load(*_):
+        tree.delete(*tree.get_children())
+        s_state["media"], s_state["chapters"] = None, []
+        raw = s_path.get().strip()
+        if not raw:
+            return
+        try:
+            check_ffmpeg()
+            media = clean_path(raw)
+            if not media.is_file():
+                raise UserError(f"File not found: {media}")
+            chapters, source = read_chapters(media)
+        except UserError as e:
+            s_info.set(str(e))
+            return
+        s_state["media"], s_state["chapters"] = media, chapters
+        for c in chapters:
+            tree.insert("", "end", iid=str(c["n"]), values=(
+                c["n"], c["title"], fmt_time(c["start"]), fmt_time(c["end"] - c["start"])))
+        where = "the file's own chapter list" if source == "file" else CHAPTER_FILE_NAME
+        s_info.set(f"{len(chapters)} chapters from {where}. Select some, or none for all. "
+                   f"Output: {split_folder(media).name}")
+
+    def s_pick():
+        f = filedialog.askopenfilename(filetypes=[
+            ("Audiobooks", "*.m4b *.m4a *.mp3 *.aac *.flac *.ogg *.wav"), ("All files", "*.*")])
+        if f:
+            s_path.set(f)
+            s_load()
+
+    def s_open():
+        media = s_state["media"]
+        if media and split_folder(media).is_dir():
+            open_in_system(split_folder(media))
+        elif media:
+            open_in_system(media.parent)
+
+    ttk.Label(tab_s, text="Audiobook:").grid(row=0, column=0, sticky="w")
+    s_entry = ttk.Entry(tab_s, textvariable=s_path)
+    s_entry.grid(row=0, column=1, columnspan=3, sticky="ew", padx=4)
+    s_entry.bind("<Return>", s_load)
+    ttk.Button(tab_s, text="Browse...", command=s_pick).grid(row=0, column=4)
+    ttk.Button(tab_s, text="Open folder", command=s_open).grid(row=0, column=5, padx=(4, 0))
+
+    ttk.Label(tab_s, textvariable=s_info, foreground="gray").grid(
+        row=1, column=0, columnspan=6, sticky="w", pady=(8, 2))
+    tree_frame = ttk.Frame(tab_s)
+    tree_frame.grid(row=2, column=0, columnspan=6, sticky="nsew")
+    tree = ttk.Treeview(tree_frame, columns=("n", "title", "start", "length"),
+                        show="headings", height=7, selectmode="extended")
+    for col, text, width, anchor in [("n", "#", 40, "e"), ("title", "Title", 420, "w"),
+                                     ("start", "Start", 80, "e"), ("length", "Length", 80, "e")]:
+        tree.heading(col, text=text)
+        tree.column(col, width=width, anchor=anchor, stretch=(col == "title"))
+    tree_scroll = ttk.Scrollbar(tree_frame, command=tree.yview)
+    tree.configure(yscrollcommand=tree_scroll.set)
+    tree.pack(side="left", fill="both", expand=True)
+    tree_scroll.pack(side="right", fill="y")
+
+    s_opts = ttk.Frame(tab_s)
+    s_opts.grid(row=3, column=0, columnspan=6, sticky="w", pady=(8, 0))
+    ttk.Checkbutton(s_opts, text="Transcribe each chapter (.srt + .txt)",
+                    variable=s_transcribe_var).pack(side="left", padx=(0, 12))
+    ttk.Label(s_opts, text="Model:").pack(side="left")
+    ttk.Combobox(s_opts, textvariable=s_model_var, width=8, state="readonly",
+                 values=["tiny", "base", "small", "medium", "large"]).pack(side="left", padx=(4, 12))
+    ttk.Label(s_opts, text="Language:").pack(side="left")
+    ttk.Entry(s_opts, textvariable=s_lang_var, width=5).pack(side="left", padx=(4, 12))
+    ttk.Checkbutton(s_opts, text="Redo finished chapters",
+                    variable=s_redo_var).pack(side="left")
+
+    def on_split():
+        global MODEL, LANGUAGE
+        media, chapters = s_state["media"], s_state["chapters"]
+        if not media or not chapters:
+            messagebox.showerror("Problem", "Pick an audiobook with chapters first.")
+            return
+        chosen = {int(i) for i in tree.selection()}
+        if chosen:
+            chapters = [c for c in chapters if c["n"] in chosen]
+        MODEL = s_model_var.get()
+        LANGUAGE = s_lang_var.get().strip() or "en"
+
+        def job():
+            saved = save_chapter_list(media, s_state["chapters"])
+            if saved:
+                log(f"Saved the chapter list to {saved}")
+            split_audiobook(media, chapters, s_transcribe_var.get(), s_redo_var.get(),
+                            len(s_state["chapters"]))
+
+        start_job(job)
+
+    b = ttk.Button(tab_s, text="Split into chapters", command=on_split)
+    b.grid(row=4, column=0, columnspan=2, sticky="w", pady=(12, 0))
+    action_buttons.append(b)
+    ttk.Label(tab_s, foreground="gray",
+              text="Each chapter → 01_Title.mp3 + 01_Title.srt + 01_Title.txt").grid(
+        row=4, column=2, columnspan=4, sticky="w", pady=(12, 0))
+    tab_s.columnconfigure(1, weight=1)
+    tab_s.rowconfigure(2, weight=1)
 
     # ---------- Log ----------
     status = tk.StringVar(value="Ready.")
