@@ -1,10 +1,13 @@
-# Transcript Generator
+# shadow-studio
 
-A small app with a window that does three jobs. It works on **macOS** and **Windows**.
+Turn audio and video into listen-and-repeat practice: transcripts with word-by-word highlighting, chapter cutting, and file merging.
+
+The app (`Transcript-generator.py`) opens a window with three tabs. It works on **macOS** and **Windows**.
 
 | Tab | What it does | What you get |
 |---|---|---|
-| **Transcribe** | Video: writes subtitles. Audio: makes a video with a scrolling transcript. The current word is highlighted, so you can listen and repeat. | Video → `<name>.srt` and `<name>_color.srt`. Audio → `<name>_transcript.mp4` |
+| **Transcribe**, *Transcript only* | Writes down what is said. No video is made, so it is much faster. Works for audio and video. | `<name>.txt` and `<name>.srt` |
+| **Transcribe**, *Transcript video* | Audio: makes a video with a scrolling transcript, with the current word highlighted for listening and repeating. Video: writes colored subtitles. | Audio → `<name>_transcript.mp4`. Video → `<name>.srt` and `<name>_color.srt` |
 | **Cut chapters** | Cuts the chapters you choose and joins them in your order, such as `4,14,7`. | `<name>_chapters_4_14_7.mp4` (or `.mp3`) |
 | **Merge files** | Joins several files (chunks) into one, in the order you set. | `<first file>_merged.mp4` (or `.mp3`) |
 
@@ -86,14 +89,25 @@ The **log** at the bottom of the window shows each step with the time. When a jo
 ## Tab 1: Transcribe
 
 1. Click **File...** for one file, or **Folder...** for every audio and video file in a folder.
-2. Choose the settings (optional):
+2. Under **Make**, choose what you want:
+   - **Transcript only (.txt + .srt):** text files only, for audio and video. No video is made, so it is much faster.
+     - `<name>.txt`: plain text, one sentence per line. Good for reading, editing, or copying.
+     - `<name>.srt`: the same text with timestamps. Open it in VLC with the original file.
+
+     Font size, words per line, scroll time and colors are not used here, so they are greyed out.
+   - **Transcript video / colored subtitles:** the original behavior.
+     - Audio → `<name>_transcript.mp4` with the scrolling, highlighted transcript.
+     - Video → `<name>.srt` and `<name>_color.srt`.
+3. Choose the settings (optional):
    - **Model:** `tiny` and `base` are fast, `small` is a good balance, and `medium` and `large` are more accurate but slower.
    - **Language:** `en` for English.
    - **Font size**, **Words per line**, **Scroll time**: how the transcript video looks. The space between lines is set to 1.5 × the font size.
    - **Current word / Spoken words / Not spoken yet:** click to pick a color. The current-word color is also used in `_color.srt`.
-3. Click **Start transcribing**.
+4. Click **Start transcribing**.
 
 The first run downloads the Whisper model, which can take a few minutes.
+
+> **Tip:** To set the default choice, change `OUTPUT_MODE` at the top of the script: `"text"` for transcript only, `"video"` for the transcript video.
 
 ---
 
@@ -141,7 +155,7 @@ Rules:
 
 ## Terminal Version (no window)
 
-The old terminal version is still there:
+The terminal version is still there:
 
 ```
 python Transcript-generator.py --cli
@@ -149,7 +163,8 @@ python Transcript-generator.py --cli "C:\path\to\file.mp4"
 ```
 
 After you give a file or folder, it asks what to do:
-- Press **Enter** to transcribe.
+- Press **Enter** to make the transcript video (audio) or colored subtitles (video).
+- Type **t** for transcript only (`.txt` + `.srt`).
 - Type chapters, such as `4,14,7`, to cut. `chapters.txt` must be next to the media file.
 - Type **m** to merge all the files in the folder, sorted by name.
 
@@ -161,6 +176,7 @@ The window starts with the values at the top of `Transcript-generator.py`. Chang
 
 ```python
 MODEL = "small"
+OUTPUT_MODE = "video"              # or "text" for transcript only
 FONT_SIZE = 48
 LINE_HEIGHT = 72                   # about 1.5 x FONT_SIZE
 WORDS_PER_LINE = 7
@@ -181,6 +197,7 @@ FONT_PATH = r"C:\Windows\Fonts\segoeui.ttf"   # optional: another font
 | `No module named 'tkinter'` / `_tkinter` | macOS: `brew install python-tk`. Windows: reinstall Python from python.org with **tcl/tk** ticked. Or use `--cli`. |
 | `ffmpeg not found` | macOS: `brew install ffmpeg`. Windows: `winget install --id Gyan.FFmpeg -e`, then reopen PowerShell. |
 | `running scripts is disabled` (Windows) | `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once. |
+| `No words found` | The file has no clear speech, or the **Language** setting is wrong. |
 | `Bad time ... Use a dot before milliseconds` | Write `01:01:20.250`, not `01:01:20:250`. |
 | `Line N needs exactly 3 parts` | That chapter line needs `number, start, end`, with two commas. |
 | `These chapters are not in the list` | A number you typed is not in the chapter list. |
